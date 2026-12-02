@@ -64,9 +64,8 @@ export async function ensureSchema() {
   // Bible/leetcode briefly lived as columns on bowls before becoming their
   // own tables; move today's row over (the only day that design was live)
   // so it isn't lost. Guarded by a meta flag so it only ever runs once.
-  const splitDone = (
-    await db.execute("SELECT value FROM meta WHERE key = 'splitBibleLeetcode'")
-  ).rows[0];
+  const splitDone = (await db.execute("SELECT value FROM meta WHERE key = 'splitBibleLeetcode'"))
+    .rows[0];
   if (!splitDone) {
     const bowlsCols = new Set(
       (await db.execute("PRAGMA table_info(bowls)")).rows.map((r) => r.name),
