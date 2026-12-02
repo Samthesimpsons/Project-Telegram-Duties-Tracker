@@ -1,26 +1,54 @@
-# 🐶 Dog Bowl Bot and Bathing
+# Telegram Duties Tracker
 
-Telegram bot on Vercel's free tier. An application for my own use.
+A Telegram bot that tracks daily chores. It runs on the Vercel free tier and is
+for my own use.
 
-- Every morning at **9 AM (Singapore)**: checklist to wash the water + food bowls.
-- Every **Saturday 9 AM (Singapore)**: checklist to bath the dog.
+Each chore has its own reminder, checklist, command, and `/status` section. The
+bot sends each reminder as a checklist message. You tick the items with the
+buttons on the message.
 
-Both checklists carry a **Skip** button for days you're away or weeks the dog
-is at the groomer. A skipped day or week counts as done in the `/status`
-percentage and is also tallied on its own "Skipped:" line, so a planned pass
-doesn't show up as a missed chore.
+## Chores
+
+All reminder times are Singapore time (UTC+8).
+
+| Chore             | Reminder       | Checklist buttons                          | Command     |
+|-------------------|----------------|--------------------------------------------|-------------|
+| 🥣 Wash the bowls | Daily, 9 AM    | Water bowl, Food bowl, Skip today          | `/bowls`    |
+| 💻 LeetCode       | Daily, 9 AM    | Do a LeetCode question, Skip today         | `/leetcode` |
+| 📖 Read the bible | Daily, 9 AM    | Read the bible, Skip today                 | `/bible`    |
+| 🛁 Bath the dog   | Saturday, 9 AM | Bath the dog, Skip this week               | `/bath`     |
+| 📈 Quant textbook | Off            | Read Quant textbook (30 min), Skip today   | None        |
+
+A chore is done when you tick all of its items. The bowls chore has two items:
+the water bowl and the food bowl. When a chore is done, the message gets 🎉.
+
+The bath is a weekly chore. A bath week runs from Saturday to Friday. Thus a
+weekend bath counts for the week that follows.
+
+Each checklist has a **Skip** button for a day or a week when you cannot do the
+chore. `/status` counts a skipped day or week as done. It also shows the count
+on a separate `Skipped:` line. A skipped message gets ⏭️.
+
+The Quant textbook chore is off. Commit `50a8135` removed its cron job, its
+`/quant` command, and its `/status` section. Its table, its data,
+`api/cron/quant.js`, and its button handler stay. To turn it on again, run
+`git revert 50a8135`.
 
 ## Commands
 
-| Command             | What it does                                                      |
-|---------------------|-------------------------------------------------------------------|
-| `/status`           | % of days & weeks done (incl. skipped) / missed / skipped         |
-| `/bowls`            | Summon today's bowl checklist on demand                           |
-| `/bowls YYYY-MM-DD` | Reopen the bowl checklist for that day (e.g. a day you forgot)    |
-| `/bath`             | Summon this week's bath checklist on demand                       |
-| `/bath YYYY-MM-DD`  | Reopen the bath checklist for the Sat-Fri week containing that day |
-| `/help`             | List all commands                                                 |
-| `/id`               | Show your chat id (setup only)                                    |
+| Command                | What it does                                                     |
+|------------------------|------------------------------------------------------------------|
+| `/status`              | Done, missed, and skipped counts for each chore, last 30 days    |
+| `/bowls`               | Send today's bowl checklist                                      |
+| `/bowls YYYY-MM-DD`    | Send the bowl checklist for that day                             |
+| `/leetcode`            | Send today's LeetCode checklist                                  |
+| `/leetcode YYYY-MM-DD` | Send the LeetCode checklist for that day                         |
+| `/bible`               | Send today's bible checklist                                     |
+| `/bible YYYY-MM-DD`    | Send the bible checklist for that day                            |
+| `/bath`                | Send this week's bath checklist                                  |
+| `/bath YYYY-MM-DD`     | Send the bath checklist for the Saturday-to-Friday week of that day |
+| `/help`                | List all commands                                                |
+| `/id`                  | Show your chat id (setup only)                                   |
 
 A dated checklist's buttons write to that date/week, so you can tick or skip
 past days without touching today. A malformed or impossible date replies with a
@@ -29,18 +57,31 @@ usage hint.
 `/status` example:
 
 ```
-📊 Last 30 day(s) (since 2026-07-20)
+📊 Last 30 day(s) (since 2026-11-04)
 
-Bowls done: 26/30 days
-█████████░ 87% done
-Missed: 4 days (13%)
+🥣 Bowls done: 25/30 days
+████████░░ 83% done
+Missed: 5 days (17%)
 Skipped: 2 days (7%)
+
+📖 Bible done: 24/30 days
+████████░░ 80% done
+Missed: 6 days (20%)
+Skipped: 0 days (0%)
+
+💻 LeetCode done: 11/30 days
+████░░░░░░ 37% done
+Missed: 19 days (63%)
+Skipped: 1 days (3%)
 
 🛁 Baths done: 4/5 weeks
 ████████░░ 80% done
 Missed: 1 weeks (20%)
 Skipped: 1 weeks (20%)
 ```
+
+The count for each daily chore starts on the first day that chore has a checklist.
+Days before that day do not count as missed.
 
 ## Setup
 
@@ -49,8 +90,10 @@ Skipped: 1 weeks (20%)
 2. Copy the token it gives you (`1234567890:AAF...`): this is `TELEGRAM_BOT_TOKEN`.
 3. Optional: `/setcommands` > pick your bot > paste:
    ```
-   status - Bowl and bath completion stats
+   status - Completion stats for each chore
    bowls - Bowl checklist for today, or a given YYYY-MM-DD
+   leetcode - LeetCode checklist for today, or a given YYYY-MM-DD
+   bible - Bible checklist for today, or a given YYYY-MM-DD
    bath - Bath checklist for this week, or the week of a given YYYY-MM-DD
    help - List all commands
    id - Show chat id
@@ -94,10 +137,10 @@ Expect `{"ok":true, ... "Webhook was set"}`.
 3. Redeploy again.
 
 ### 6. Verify
-- `/bowls` > checklist appears; tapping buttons toggles ✅ and adds 🎉 when both done, or ⏭️ when the day is skipped.
+- `/bowls` > the checklist appears. Each tap toggles ✅. The message gets 🎉 when all items are done, or ⏭️ when you skip the day. `/leetcode`, `/bible`, and `/bath` work the same way.
 - `/bowls 2026-08-18` > that day's checklist, headed with its date.
 - `/status` > stats; `/help` > command list.
-- Vercel > **Settings > Cron Jobs** lists `/api/cron/bowls` and `/api/cron/bath`; use *Run* there to fire one manually.
+- Vercel > **Settings > Cron Jobs** lists `/api/cron/bowls`, `/api/cron/leetcode`, `/api/cron/bible`, and `/api/cron/bath`; use *Run* there to fire one manually.
 - Problems? Check **Logs** for `/api/webhook`: a 401 means the webhook secret doesn't match; no logs at all means the webhook URL is wrong.
 
 ## Lost or leaked secrets? Rotate them
@@ -111,7 +154,21 @@ Expect `{"ok":true, ... "Webhook was set"}`.
 **Turso token**: Vercel > Storage > the DB > regenerate / reconnect; it rewrites `TURSO_AUTH_TOKEN` for you. Redeploy.
 
 ## Reminder times (`vercel.json`, UTC only)
-Set for Singapore (UTC+8): `0 1 * * *` = 9 AM daily (bowls), `0 1 * * 6` = Sat 9 AM (bath). Free-plan crons fire within the hour.
+Set for Singapore (UTC+8): `0 1 * * *` = 9 AM daily (bowls, leetcode, bible), `0 1 * * 6` = Sat 9 AM (bath). Free-plan crons fire within the hour.
+
+## Add a daily chore
+
+A new daily chore uses the same pattern as the bible chore. Commit `ce32ae3`
+adds the Quant chore with this pattern. To add a chore, change these files:
+
+1. `api/lib/db.js`: in `ensureSchema`, add a table with `date`, `done`, and `skipped` columns. Export a getter and a toggle that call `getDaily` and `toggleDaily`.
+2. `api/lib/db.js`: in `getStats`, add a first-date query and a `columnStats` call. Return the result.
+3. `api/lib/keyboard.js`: add a keyboard with a done button and a skip button.
+4. `api/cron/<chore>.js`: copy `api/cron/bible.js`. Change the getter, the keyboard, and the message text.
+5. `vercel.json`: add the cron path and its UTC schedule.
+6. `api/webhook.js`: add a branch in `handleCallback`, a `/<chore>` command, two lines in `HELP`, and a section in `handleStatus`.
+7. `test/webhook.test.js`: add the new commands to the `/help lists every command` test.
+8. BotFather: send `/setcommands` again with the new command.
 
 ## Development
 
