@@ -227,6 +227,10 @@ test("/help lists every command", async () => {
   for (const c of [
     "/bowls",
     "/bowls YYYY-MM-DD",
+    "/leetcode",
+    "/leetcode YYYY-MM-DD",
+    "/bible",
+    "/bible YYYY-MM-DD",
     "/bath",
     "/bath YYYY-MM-DD",
     "/status",
