@@ -91,7 +91,7 @@ async function handleCallback(cb) {
 }
 
 const HELP = [
-  "🐶 Commands",
+  "📋 Commands",
   "",
   "/bowls - today's bowl checklist",
   "/bowls YYYY-MM-DD - bowl checklist for that day",
