@@ -17,7 +17,13 @@ const cb = (data, text = "☀️ Tue 18 Aug - wash the bowls:") => ({
 
 test.beforeEach(async () => {
   calls.length = 0;
-  await db.batch(["DELETE FROM bowls", "DELETE FROM baths"], "write").catch(() => {});
+  const tables = ["bowls", "baths", "bible", "leetcode", "quant"];
+  await db
+    .batch(
+      tables.map((t) => `DELETE FROM ${t}`),
+      "write",
+    )
+    .catch(() => {});
 });
 
 test("rejects non-POST and bad secret", async () => {
@@ -97,8 +103,19 @@ test("/status reports days, not sessions", async () => {
   assert.match(t, /Last 1 day\(s\)/);
   assert.match(t, /Bowls done: 1\/1 days/);
   assert.match(t, /100% done/);
-  assert.match(t, /Baths done: 0\/1 weeks/);
-  assert.match(t, /Missed: 1 weeks \(100%\)/);
+  assert.match(t, /🛁 Baths: no data yet/);
+});
+
+test("/status with only a bible checklist shows it, and no data yet for the rest", async () => {
+  await post(msg("/bible"));
+  calls.length = 0;
+  await post(msg("/status"));
+  const t = calls[0].payload.text;
+  assert.match(t, /Last 1 day\(s\)/);
+  assert.match(t, /📖 Bible done: 0\/1 days/);
+  assert.match(t, /🥣 Bowls: no data yet/);
+  assert.match(t, /💻 LeetCode: no data yet/);
+  assert.match(t, /🛁 Baths: no data yet/);
 });
 
 test("skip button adds ⏭️, removes it on untick, and wins over 🎉", async () => {

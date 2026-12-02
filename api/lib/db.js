@@ -209,51 +209,13 @@ async function columnStats(table, doneExpr, start, todayStr) {
   };
 }
 
-/**
- * Stats over the last `days` days (default 30), starting no earlier than the
- * first day each thing was tracked - so untracked history doesn't count as
- * "missed". Bowls, bible, leetcode and quant are each independent (a day counts as
- * done for one of them if that item was ticked, or that day was skipped on
- * its own checklist); skipped days/weeks are also tallied separately. Bath
- * weeks are the Sat..Fri weeks touched by the same window.
- */
-export async function getStats(todayStr, days = 30) {
-  await ensureSchema();
-
-  const firstBowl = (await db.execute("SELECT MIN(date) AS d FROM bowls")).rows[0]?.d;
-  const firstBathWeek = (await db.execute("SELECT MIN(week) AS w FROM baths")).rows[0]?.w;
-  const firstBible = (await db.execute("SELECT MIN(date) AS d FROM bible")).rows[0]?.d;
-  const firstLeetcode = (await db.execute("SELECT MIN(date) AS d FROM leetcode")).rows[0]?.d;
-  const firstQuant = (await db.execute("SELECT MIN(date) AS d FROM quant")).rows[0]?.d;
-  // Days are tracked from the first bowl checklist; if there is none yet, from
-  // the week of the first bath. Weeks additionally reach back to the first bath.
-  const firstDate = firstBowl ?? (firstBathWeek && weekStartOf(firstBathWeek));
-  if (!firstDate) return null;
-
-  const windowStart = new Date(Date.parse(todayStr) - (days - 1) * 86400000)
-    .toISOString()
-    .slice(0, 10);
-  const start = firstDate > windowStart ? firstDate : windowStart;
-  const clampToWindow = (d) => (d > windowStart ? d : windowStart);
-
-  const bowls = await columnStats("bowls", "water = 1 AND food = 1", start, todayStr);
-  const bible = firstBible
-    ? await columnStats("bible", "done = 1", clampToWindow(firstBible), todayStr)
-    : null;
-  const leetcode = firstLeetcode
-    ? await columnStats("leetcode", "done = 1", clampToWindow(firstLeetcode), todayStr)
-    : null;
-  const quant = firstQuant
-    ? await columnStats("quant", "done = 1", clampToWindow(firstQuant), todayStr)
-    : null;
-
-  const bathStart = firstBathWeek ? weekStartOf(firstBathWeek) : start;
-  const weekStart = [bathStart < start ? bathStart : start, windowStart].sort()[1];
+/** Done/missed/skipped breakdown of the Sat..Fri bath weeks from `start` to `todayStr`. */
+async function bathStats(start, todayStr) {
   const weeks = new Set();
-  for (let t = Date.parse(weekStart); t <= Date.parse(todayStr); t += 86400000) {
+  for (let t = Date.parse(start); t <= Date.parse(todayStr); t += 86400000) {
     weeks.add(bathWeek(new Date(t)));
   }
-  const bathRows = await db.execute({
+  const r = await db.execute({
     sql: `SELECT
             SUM(CASE WHEN done = 1 OR skipped = 1 THEN 1 ELSE 0 END) AS done,
             SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skipped
@@ -261,15 +223,9 @@ export async function getStats(todayStr, days = 30) {
     args: [...weeks],
   });
   const trackedWeeks = weeks.size;
-  const bathsDone = Number(bathRows.rows[0].done ?? 0);
-  const bathsSkipped = Number(bathRows.rows[0].skipped ?? 0);
-
+  const bathsDone = Number(r.rows[0].done ?? 0);
+  const bathsSkipped = Number(r.rows[0].skipped ?? 0);
   return {
-    start,
-    bowls,
-    bible,
-    leetcode,
-    quant,
     trackedWeeks,
     bathsDone,
     bathsMissed: trackedWeeks - bathsDone,
@@ -277,5 +233,47 @@ export async function getStats(todayStr, days = 30) {
     bathMissedPct: Math.round(((trackedWeeks - bathsDone) / trackedWeeks) * 100),
     bathsSkipped,
     bathSkippedPct: Math.round((bathsSkipped / trackedWeeks) * 100),
+  };
+}
+
+/**
+ * Stats over the last `days` days (default 30). Each chore counts from its own
+ * first row, so days before a chore existed are not "missed", and a chore with
+ * no rows is null. A day (or bath week) counts as done if its items were
+ * ticked, or it was skipped; skipped days and weeks are also tallied
+ * separately. `start` is the earliest chore start, for the /status header.
+ * Returns null when no chore has any rows.
+ */
+export async function getStats(todayStr, days = 30) {
+  await ensureSchema();
+
+  const first = async (sql) => (await db.execute(sql)).rows[0]?.v ?? null;
+  const firstBowl = await first("SELECT MIN(date) AS v FROM bowls");
+  const firstBible = await first("SELECT MIN(date) AS v FROM bible");
+  const firstLeetcode = await first("SELECT MIN(date) AS v FROM leetcode");
+  const firstQuant = await first("SELECT MIN(date) AS v FROM quant");
+  const firstBathWeek = await first("SELECT MIN(week) AS v FROM baths");
+  const firstBathDay = firstBathWeek && weekStartOf(firstBathWeek);
+
+  // Quant is off (not in /status), so it does not move the header's start.
+  const starts = [firstBowl, firstBible, firstLeetcode, firstBathDay].filter(Boolean);
+  if (starts.length === 0) return null;
+
+  const windowStart = new Date(Date.parse(todayStr) - (days - 1) * 86400000)
+    .toISOString()
+    .slice(0, 10);
+  const clampToWindow = (d) => (d > windowStart ? d : windowStart);
+  const start = clampToWindow(starts.sort()[0]);
+  const daily = (table, doneExpr, firstDay) =>
+    firstDay ? columnStats(table, doneExpr, clampToWindow(firstDay), todayStr) : null;
+
+  return {
+    start,
+    trackedDays: Math.round((Date.parse(todayStr) - Date.parse(start)) / 86400000) + 1,
+    bowls: await daily("bowls", "water = 1 AND food = 1", firstBowl),
+    bible: await daily("bible", "done = 1", firstBible),
+    leetcode: await daily("leetcode", "done = 1", firstLeetcode),
+    quant: await daily("quant", "done = 1", firstQuant),
+    bath: firstBathDay ? await bathStats(clampToWindow(firstBathDay), todayStr) : null,
   };
 }

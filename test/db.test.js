@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { db, getBath, getBowl, getStats, toggleBath, toggleBowl } from "../api/lib/db.js";
+import {
+  db,
+  getBath,
+  getBible,
+  getBowl,
+  getStats,
+  toggleBath,
+  toggleBible,
+  toggleBowl,
+} from "../api/lib/db.js";
 
 test.beforeEach(async () => {
-  await db.batch(["DELETE FROM bowls", "DELETE FROM baths"], "write").catch(() => {});
+  const tables = ["bowls", "baths", "bible", "leetcode", "quant"];
+  await db
+    .batch(
+      tables.map((t) => `DELETE FROM ${t}`),
+      "write",
+    )
+    .catch(() => {});
 });
 
 test("getBowl creates a blank row; toggleBowl flips items independently", async () => {
@@ -62,11 +77,12 @@ test("getStats: null with no data, otherwise one session per day", async () => {
   assert.equal(s.bowls.missedDays, 2);
   assert.equal(s.bowls.donePct, 33);
   assert.equal(s.bowls.missedPct, 67);
-  // 2026-08-21 (Fri, W34) .. 2026-08-23 (Sun, W35: the Sat starts a new week) -> 2 weeks, 1 bathed
-  assert.equal(s.trackedWeeks, 2);
-  assert.equal(s.bathsDone, 1);
-  assert.equal(s.bathsMissed, 1);
-  assert.equal(s.bathDonePct, 50);
+  // The first bath week is W35 (Sat 2026-08-22 ..): the bath counts from there, not
+  // from the first bowl day in W34.
+  assert.equal(s.bath.trackedWeeks, 1);
+  assert.equal(s.bath.bathsDone, 1);
+  assert.equal(s.bath.bathsMissed, 0);
+  assert.equal(s.bath.bathDonePct, 100);
 });
 
 test("getStats: bath in the same week as the first bowl does not add missed bowl days", async () => {
@@ -74,32 +90,34 @@ test("getStats: bath in the same week as the first bowl does not add missed bowl
   await toggleBowl("2026-08-18", "food");
   await toggleBath("2026-W34"); // week of Sat 2026-08-15, before the first bowl day
   const s = await getStats("2026-08-18");
-  assert.equal(s.start, "2026-08-18");
+  assert.equal(s.start, "2026-08-15"); // the earliest chore start: the bath week's Saturday
   assert.equal(s.bowls.trackedDays, 1);
   assert.equal(s.bowls.doneDays, 1);
-  assert.equal(s.trackedWeeks, 1);
-  assert.equal(s.bathsDone, 1);
+  assert.equal(s.bath.trackedWeeks, 1);
+  assert.equal(s.bath.bathsDone, 1);
 });
 
-test("getStats: earlier baths widen the week range but not the day range", async () => {
+test("getStats: bath weeks count from the first bath, bowl days from the first bowl", async () => {
   await toggleBath("2026-W33"); // week of Sat 2026-08-08
   await getBowl("2026-08-18");
   const s = await getStats("2026-08-18");
-  assert.equal(s.start, "2026-08-18");
+  assert.equal(s.start, "2026-08-08");
+  assert.equal(s.trackedDays, 11);
   assert.equal(s.bowls.trackedDays, 1);
-  assert.equal(s.trackedWeeks, 2); // W33, W34
-  assert.equal(s.bathsDone, 1);
-  assert.equal(s.bathsMissed, 1);
+  assert.equal(s.bath.trackedWeeks, 2); // W33, W34
+  assert.equal(s.bath.bathsDone, 1);
+  assert.equal(s.bath.bathsMissed, 1);
 });
 
-test("getStats: bath before any bowl starts the window; baths outside 30 days ignored", async () => {
+test("getStats: baths alone are enough; baths outside 30 days ignored", async () => {
   await toggleBath("2026-W33"); // week of Sat 2026-08-08
   await toggleBath("2026-W20"); // long ago -> outside 30-day window
   const s = await getStats("2026-08-18");
   assert.equal(s.start, "2026-07-20"); // clamped to the 30-day window
-  assert.equal(s.trackedWeeks, 5); // W30..W34
-  assert.equal(s.bathsDone, 1);
-  assert.equal(s.bathsMissed, 4);
+  assert.equal(s.bowls, null);
+  assert.equal(s.bath.trackedWeeks, 5); // W30..W34
+  assert.equal(s.bath.bathsDone, 1);
+  assert.equal(s.bath.bathsMissed, 4);
 });
 
 test("getStats: a skipped day counts as done and is reported separately", async () => {
@@ -130,11 +148,11 @@ test("getStats: a day both ticked and skipped counts once", async () => {
 test("getStats: a skipped week counts as a bath done", async () => {
   await toggleBath("2026-W35", "skip"); // week of Sat 2026-08-22
   const s = await getStats("2026-08-23");
-  assert.equal(s.trackedWeeks, 1);
-  assert.equal(s.bathsDone, 1);
-  assert.equal(s.bathsMissed, 0);
-  assert.equal(s.bathsSkipped, 1);
-  assert.equal(s.bathSkippedPct, 100);
+  assert.equal(s.bath.trackedWeeks, 1);
+  assert.equal(s.bath.bathsDone, 1);
+  assert.equal(s.bath.bathsMissed, 0);
+  assert.equal(s.bath.bathsSkipped, 1);
+  assert.equal(s.bath.bathSkippedPct, 100);
 });
 
 test("getStats window is capped at 30 days", async () => {
@@ -142,4 +160,17 @@ test("getStats window is capped at 30 days", async () => {
   const s = await getStats("2026-08-18");
   assert.equal(s.bowls.trackedDays, 30);
   assert.equal(s.start, "2026-07-20");
+});
+
+test("getStats: a bible checklist alone is enough; chores with no rows are null", async () => {
+  await toggleBible("2026-08-20"); // done
+  await getBible("2026-08-21"); // untouched -> missed
+  const s = await getStats("2026-08-21");
+  assert.equal(s.start, "2026-08-20");
+  assert.equal(s.trackedDays, 2);
+  assert.equal(s.bible.trackedDays, 2);
+  assert.equal(s.bible.doneDays, 1);
+  assert.equal(s.bowls, null);
+  assert.equal(s.leetcode, null);
+  assert.equal(s.bath, null);
 });

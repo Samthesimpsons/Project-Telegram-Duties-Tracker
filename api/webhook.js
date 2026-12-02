@@ -126,9 +126,9 @@ async function handleStatus(chatId) {
     `Skipped: ${s.skippedDays} days (${s.skippedPct}%)`,
   ];
   const text = [
-    `📊 Last ${stats.bowls.trackedDays} day(s) (since ${stats.start})`,
+    `📊 Last ${stats.trackedDays} day(s) (since ${stats.start})`,
     ``,
-    ...section("🥣", "Bowls done", stats.bowls),
+    ...(stats.bowls ? section("🥣", "Bowls done", stats.bowls) : ["🥣 Bowls: no data yet"]),
     ``,
     ...(stats.bible ? section("📖", "Bible done", stats.bible) : ["📖 Bible: no data yet"]),
     ``,
@@ -136,10 +136,14 @@ async function handleStatus(chatId) {
       ? section("💻", "LeetCode done", stats.leetcode)
       : ["💻 LeetCode: no data yet"]),
     ``,
-    `🛁 Baths done: ${stats.bathsDone}/${stats.trackedWeeks} weeks`,
-    `${bar(stats.bathDonePct)} ${stats.bathDonePct}% done`,
-    `Missed: ${stats.bathsMissed} weeks (${stats.bathMissedPct}%)`,
-    `Skipped: ${stats.bathsSkipped} weeks (${stats.bathSkippedPct}%)`,
+    ...(stats.bath
+      ? [
+          `🛁 Baths done: ${stats.bath.bathsDone}/${stats.bath.trackedWeeks} weeks`,
+          `${bar(stats.bath.bathDonePct)} ${stats.bath.bathDonePct}% done`,
+          `Missed: ${stats.bath.bathsMissed} weeks (${stats.bath.bathMissedPct}%)`,
+          `Skipped: ${stats.bath.bathsSkipped} weeks (${stats.bath.bathSkippedPct}%)`,
+        ]
+      : ["🛁 Baths: no data yet"]),
   ].join("\n");
   await tg("sendMessage", { chat_id: chatId, text });
 }
