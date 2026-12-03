@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  db,
-  getBath,
-  getBible,
-  getBowl,
-  getStats,
-  toggleBath,
-  toggleBible,
-  toggleBowl,
-} from "../api/lib/db.js";
+import { CHORES } from "../api/lib/chores.js";
+import { db, getState, getStats, toggle } from "../api/lib/db.js";
+
+const chore = (id) => CHORES.find((c) => c.id === id);
+const [BOWLS, BIBLE, BATH, QUANT] = ["bowls", "bible", "bath", "quant"].map(chore);
 
 test.beforeEach(async () => {
   const tables = ["bowls", "baths", "bible", "leetcode", "quant"];
@@ -21,156 +16,177 @@ test.beforeEach(async () => {
     .catch(() => {});
 });
 
-test("getBowl creates a blank row; toggleBowl flips items independently", async () => {
-  assert.deepEqual({ ...(await getBowl("2026-08-18")) }, { water: 0, food: 0, skipped: 0 });
-  let s = await toggleBowl("2026-08-18", "water");
-  assert.equal(s.water, 1);
-  assert.equal(s.food, 0);
-  s = await toggleBowl("2026-08-18", "food");
-  assert.equal(s.water, 1);
-  assert.equal(s.food, 1);
-  s = await toggleBowl("2026-08-18", "water");
-  assert.equal(s.water, 0);
-  assert.equal(s.food, 1);
+test("getState creates a blank bowls row; toggle flips items independently", async () => {
+  assert.deepEqual(
+    { ...(await getState(BOWLS, "2026-08-18")) },
+    { water: false, food: false, skipped: false },
+  );
+  let s = await toggle(BOWLS, "2026-08-18", "water");
+  assert.equal(s.water, true);
+  assert.equal(s.food, false);
+  s = await toggle(BOWLS, "2026-08-18", "food");
+  assert.equal(s.water, true);
+  assert.equal(s.food, true);
+  s = await toggle(BOWLS, "2026-08-18", "water");
+  assert.equal(s.water, false);
+  assert.equal(s.food, true);
 });
 
-test("toggleBath flips per week", async () => {
-  assert.deepEqual(await toggleBath("2026-W34"), { done: true, skipped: false });
-  assert.deepEqual(await toggleBath("2026-W34"), { done: false, skipped: false });
-  assert.deepEqual(await toggleBath("2026-W35"), { done: true, skipped: false });
+test("toggle flips the bath per week", async () => {
+  assert.deepEqual(await toggle(BATH, "2026-W34", "done"), { done: true, skipped: false });
+  assert.deepEqual(await toggle(BATH, "2026-W34", "done"), { done: false, skipped: false });
+  assert.deepEqual(await toggle(BATH, "2026-W35", "done"), { done: true, skipped: false });
 });
 
 test("skip toggles independently of done on bowls", async () => {
-  let s = await toggleBowl("2026-08-18", "skip");
-  assert.deepEqual({ ...s }, { water: 0, food: 0, skipped: 1 });
-  s = await toggleBowl("2026-08-18", "water");
-  assert.deepEqual({ ...s }, { water: 1, food: 0, skipped: 1 });
-  s = await toggleBowl("2026-08-18", "skip");
-  assert.deepEqual({ ...s }, { water: 1, food: 0, skipped: 0 });
+  let s = await toggle(BOWLS, "2026-08-18", "skip");
+  assert.deepEqual({ ...s }, { water: false, food: false, skipped: true });
+  s = await toggle(BOWLS, "2026-08-18", "water");
+  assert.deepEqual({ ...s }, { water: true, food: false, skipped: true });
+  s = await toggle(BOWLS, "2026-08-18", "skip");
+  assert.deepEqual({ ...s }, { water: true, food: false, skipped: false });
 });
 
-test("toggleBowl falls back to food for unknown items", async () => {
-  const s = await toggleBowl("2026-08-18", "mystery");
-  assert.deepEqual({ ...s }, { water: 0, food: 1, skipped: 0 });
+test("toggle falls back to the last item (food) for unknown items", async () => {
+  const s = await toggle(BOWLS, "2026-08-18", "mystery");
+  assert.deepEqual({ ...s }, { water: false, food: true, skipped: false });
 });
 
 test("skip toggles independently of done on baths", async () => {
-  assert.deepEqual(await toggleBath("2026-W34", "skip"), { done: false, skipped: true });
-  assert.deepEqual(await toggleBath("2026-W34"), { done: true, skipped: true });
-  assert.deepEqual(await toggleBath("2026-W34", "skip"), { done: true, skipped: false });
-  assert.deepEqual(await getBath("2026-W34"), { done: true, skipped: false });
+  assert.deepEqual(await toggle(BATH, "2026-W34", "skip"), { done: false, skipped: true });
+  assert.deepEqual(await toggle(BATH, "2026-W34", "done"), { done: true, skipped: true });
+  assert.deepEqual(await toggle(BATH, "2026-W34", "skip"), { done: true, skipped: false });
+  assert.deepEqual(await getState(BATH, "2026-W34"), { done: true, skipped: false });
 });
 
 test("getStats: null with no data, otherwise one session per day", async () => {
   assert.equal(await getStats("2026-08-18"), null);
 
-  await toggleBowl("2026-08-21", "water");
-  await toggleBowl("2026-08-21", "food"); // done
-  await toggleBowl("2026-08-22", "water"); // half -> missed
-  await getBowl("2026-08-23"); // untouched -> missed
-  await toggleBath("2026-W35");
+  await toggle(BOWLS, "2026-08-21", "water");
+  await toggle(BOWLS, "2026-08-21", "food"); // done
+  await toggle(BOWLS, "2026-08-22", "water"); // half -> missed
+  await getState(BOWLS, "2026-08-23"); // untouched -> missed
+  await toggle(BATH, "2026-W35", "done");
 
   const s = await getStats("2026-08-23");
   assert.equal(s.start, "2026-08-21");
-  assert.equal(s.bowls.trackedDays, 3);
-  assert.equal(s.bowls.doneDays, 1);
-  assert.equal(s.bowls.missedDays, 2);
-  assert.equal(s.bowls.donePct, 33);
-  assert.equal(s.bowls.missedPct, 67);
+  assert.equal(s.chores.bowls.tracked, 3);
+  assert.equal(s.chores.bowls.done, 1);
+  assert.equal(s.chores.bowls.missed, 2);
+  assert.equal(s.chores.bowls.donePct, 33);
+  assert.equal(s.chores.bowls.missedPct, 67);
   // The first bath week is W35 (Sat 2026-08-22 ..): the bath counts from there, not
   // from the first bowl day in W34.
-  assert.equal(s.bath.trackedWeeks, 1);
-  assert.equal(s.bath.bathsDone, 1);
-  assert.equal(s.bath.bathsMissed, 0);
-  assert.equal(s.bath.bathDonePct, 100);
+  assert.equal(s.chores.bath.tracked, 1);
+  assert.equal(s.chores.bath.done, 1);
+  assert.equal(s.chores.bath.missed, 0);
+  assert.equal(s.chores.bath.donePct, 100);
 });
 
 test("getStats: bath in the same week as the first bowl does not add missed bowl days", async () => {
-  await toggleBowl("2026-08-18", "water");
-  await toggleBowl("2026-08-18", "food");
-  await toggleBath("2026-W34"); // week of Sat 2026-08-15, before the first bowl day
+  await toggle(BOWLS, "2026-08-18", "water");
+  await toggle(BOWLS, "2026-08-18", "food");
+  await toggle(BATH, "2026-W34", "done"); // week of Sat 2026-08-15, before the first bowl day
   const s = await getStats("2026-08-18");
   assert.equal(s.start, "2026-08-15"); // the earliest chore start: the bath week's Saturday
-  assert.equal(s.bowls.trackedDays, 1);
-  assert.equal(s.bowls.doneDays, 1);
-  assert.equal(s.bath.trackedWeeks, 1);
-  assert.equal(s.bath.bathsDone, 1);
+  assert.equal(s.chores.bowls.tracked, 1);
+  assert.equal(s.chores.bowls.done, 1);
+  assert.equal(s.chores.bath.tracked, 1);
+  assert.equal(s.chores.bath.done, 1);
 });
 
 test("getStats: bath weeks count from the first bath, bowl days from the first bowl", async () => {
-  await toggleBath("2026-W33"); // week of Sat 2026-08-08
-  await getBowl("2026-08-18");
+  await toggle(BATH, "2026-W33", "done"); // week of Sat 2026-08-08
+  await getState(BOWLS, "2026-08-18");
   const s = await getStats("2026-08-18");
   assert.equal(s.start, "2026-08-08");
   assert.equal(s.trackedDays, 11);
-  assert.equal(s.bowls.trackedDays, 1);
-  assert.equal(s.bath.trackedWeeks, 2); // W33, W34
-  assert.equal(s.bath.bathsDone, 1);
-  assert.equal(s.bath.bathsMissed, 1);
+  assert.equal(s.chores.bowls.tracked, 1);
+  assert.equal(s.chores.bath.tracked, 2); // W33, W34
+  assert.equal(s.chores.bath.done, 1);
+  assert.equal(s.chores.bath.missed, 1);
 });
 
 test("getStats: baths alone are enough; baths outside 30 days ignored", async () => {
-  await toggleBath("2026-W33"); // week of Sat 2026-08-08
-  await toggleBath("2026-W20"); // long ago -> outside 30-day window
+  await toggle(BATH, "2026-W33", "done"); // week of Sat 2026-08-08
+  await toggle(BATH, "2026-W20", "done"); // long ago -> outside 30-day window
   const s = await getStats("2026-08-18");
   assert.equal(s.start, "2026-07-20"); // clamped to the 30-day window
-  assert.equal(s.bowls, null);
-  assert.equal(s.bath.trackedWeeks, 5); // W30..W34
-  assert.equal(s.bath.bathsDone, 1);
-  assert.equal(s.bath.bathsMissed, 4);
+  assert.equal(s.chores.bowls, null);
+  assert.equal(s.chores.bath.tracked, 5); // W30..W34
+  assert.equal(s.chores.bath.done, 1);
+  assert.equal(s.chores.bath.missed, 4);
 });
 
 test("getStats: a skipped day counts as done and is reported separately", async () => {
-  await toggleBowl("2026-08-21", "water");
-  await toggleBowl("2026-08-21", "food"); // done
-  await toggleBowl("2026-08-22", "skip"); // skipped -> counts as done
-  await getBowl("2026-08-23"); // untouched -> missed
+  await toggle(BOWLS, "2026-08-21", "water");
+  await toggle(BOWLS, "2026-08-21", "food"); // done
+  await toggle(BOWLS, "2026-08-22", "skip"); // skipped -> counts as done
+  await getState(BOWLS, "2026-08-23"); // untouched -> missed
   const s = await getStats("2026-08-23");
-  assert.equal(s.bowls.trackedDays, 3);
-  assert.equal(s.bowls.doneDays, 2);
-  assert.equal(s.bowls.missedDays, 1);
-  assert.equal(s.bowls.donePct, 67);
-  assert.equal(s.bowls.skippedDays, 1);
-  assert.equal(s.bowls.skippedPct, 33);
+  assert.equal(s.chores.bowls.tracked, 3);
+  assert.equal(s.chores.bowls.done, 2);
+  assert.equal(s.chores.bowls.missed, 1);
+  assert.equal(s.chores.bowls.donePct, 67);
+  assert.equal(s.chores.bowls.skipped, 1);
+  assert.equal(s.chores.bowls.skippedPct, 33);
 });
 
 test("getStats: a day both ticked and skipped counts once", async () => {
-  await toggleBowl("2026-08-21", "water");
-  await toggleBowl("2026-08-21", "food");
-  await toggleBowl("2026-08-21", "skip");
+  await toggle(BOWLS, "2026-08-21", "water");
+  await toggle(BOWLS, "2026-08-21", "food");
+  await toggle(BOWLS, "2026-08-21", "skip");
   const s = await getStats("2026-08-21");
-  assert.equal(s.bowls.trackedDays, 1);
-  assert.equal(s.bowls.doneDays, 1);
-  assert.equal(s.bowls.missedDays, 0);
-  assert.equal(s.bowls.skippedDays, 1);
+  assert.equal(s.chores.bowls.tracked, 1);
+  assert.equal(s.chores.bowls.done, 1);
+  assert.equal(s.chores.bowls.missed, 0);
+  assert.equal(s.chores.bowls.skipped, 1);
 });
 
 test("getStats: a skipped week counts as a bath done", async () => {
-  await toggleBath("2026-W35", "skip"); // week of Sat 2026-08-22
+  await toggle(BATH, "2026-W35", "skip"); // week of Sat 2026-08-22
   const s = await getStats("2026-08-23");
-  assert.equal(s.bath.trackedWeeks, 1);
-  assert.equal(s.bath.bathsDone, 1);
-  assert.equal(s.bath.bathsMissed, 0);
-  assert.equal(s.bath.bathsSkipped, 1);
-  assert.equal(s.bath.bathSkippedPct, 100);
+  assert.equal(s.chores.bath.tracked, 1);
+  assert.equal(s.chores.bath.done, 1);
+  assert.equal(s.chores.bath.missed, 0);
+  assert.equal(s.chores.bath.skipped, 1);
+  assert.equal(s.chores.bath.skippedPct, 100);
 });
 
 test("getStats window is capped at 30 days", async () => {
-  await toggleBowl("2026-01-01", "water");
+  await toggle(BOWLS, "2026-01-01", "water");
   const s = await getStats("2026-08-18");
-  assert.equal(s.bowls.trackedDays, 30);
+  assert.equal(s.chores.bowls.tracked, 30);
   assert.equal(s.start, "2026-07-20");
 });
 
 test("getStats: a bible checklist alone is enough; chores with no rows are null", async () => {
-  await toggleBible("2026-08-20"); // done
-  await getBible("2026-08-21"); // untouched -> missed
+  await toggle(BIBLE, "2026-08-20", "done"); // done
+  await getState(BIBLE, "2026-08-21"); // untouched -> missed
   const s = await getStats("2026-08-21");
   assert.equal(s.start, "2026-08-20");
   assert.equal(s.trackedDays, 2);
-  assert.equal(s.bible.trackedDays, 2);
-  assert.equal(s.bible.doneDays, 1);
-  assert.equal(s.bowls, null);
-  assert.equal(s.leetcode, null);
-  assert.equal(s.bath, null);
+  assert.equal(s.chores.bible.tracked, 2);
+  assert.equal(s.chores.bible.done, 1);
+  assert.equal(s.chores.bowls, null);
+  assert.equal(s.chores.leetcode, null);
+  assert.equal(s.chores.bath, null);
+});
+
+test("getStats leaves out off chores", async () => {
+  await toggle(QUANT, "2026-08-20", "done");
+  assert.equal(await getStats("2026-08-21"), null);
+  await toggle(BIBLE, "2026-08-21", "done");
+  const s = await getStats("2026-08-21");
+  assert.equal(s.start, "2026-08-21");
+  assert.equal("quant" in s.chores, false);
+});
+
+test("each chore gets its own table, created from the chore list", async () => {
+  await getState(BOWLS, "2026-08-20");
+  const tables = (await db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")).rows.map(
+    (r) => r.name,
+  );
+  for (const c of CHORES) assert.ok(tables.includes(c.table), `missing table ${c.table}`);
+  assert.deepEqual(await getState(QUANT, "2026-08-20"), { done: false, skipped: false });
 });

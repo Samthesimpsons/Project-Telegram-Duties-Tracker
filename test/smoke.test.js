@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import bath from "../api/cron/bath.js";
-import bowls from "../api/cron/bowls.js";
+import reminders from "../api/cron/reminders.js";
 import { db } from "../api/lib/db.js";
 import { todayKey, weekKey } from "../api/lib/util.js";
 import handler from "../api/webhook.js";
@@ -27,8 +26,8 @@ test.beforeEach(async () => {
 });
 
 test("full day: cron message -> tap both buttons -> /status shows 1/1", async () => {
-  await bowls({ headers: CRON }, mockRes());
-  const sent = last("sendMessage");
+  await reminders({ headers: CRON }, mockRes());
+  const sent = calls.find((c) => c.payload.text?.includes("Wash the bowls")).payload;
   const [water, food] = sent.reply_markup.inline_keyboard[0];
 
   await post(tap(water.callback_data, sent.text));
@@ -82,8 +81,7 @@ test("/bowls and /bath on demand mirror DB state and do not create duplicate row
   await post(msg("/bowls"));
   await post(msg("/bowls"));
   await post(msg("/bath"));
-  await bowls({ headers: CRON }, mockRes());
-  await bath({ headers: CRON }, mockRes());
+  await reminders({ headers: CRON }, mockRes());
   assert.equal((await rows("SELECT COUNT(*) AS n FROM bowls"))[0].n, 1);
   assert.equal((await rows("SELECT COUNT(*) AS n FROM baths"))[0].n, 1);
 
@@ -99,8 +97,8 @@ test("/bowls and /bath on demand mirror DB state and do not create duplicate row
 });
 
 test("untouched day and untouched week both count as missed in /status", async () => {
-  await bowls({ headers: CRON }, mockRes());
-  await bath({ headers: CRON }, mockRes());
+  await reminders({ headers: CRON }, mockRes());
+  await post(msg("/bath"));
   calls.length = 0;
   await post(msg("/status"));
   const t = last("sendMessage").text;

@@ -1,20 +1,36 @@
 import { createClient } from "@libsql/client";
-import { bathWeek, todayKey, weekStartOf } from "./util.js";
+import { ACTIVE, CHORES, keyFor } from "./chores.js";
+import { todayKey, weekStartOf } from "./util.js";
 
 export const db = createClient({
   url: process.env.TURSO_DATABASE_URL,
   authToken: process.env.TURSO_AUTH_TOKEN,
 });
 
-// One bowl session per day (morning). The `slot` column is kept for schema
-// compatibility; every row uses SLOT.
-const SLOT = "evening";
+// Bowl rows also carry a `slot` column in their primary key, from an early
+// design with two bowl sessions a day. Every row uses this slot.
+const BOWL_SLOT = "evening";
+
+/** The column that holds a row's key: a date, or a Sat..Fri week. */
+const keyCol = (chore) => (chore.period === "week" ? "week" : "date");
+
+/** SQL pieces that pick `chore`'s row for `key`. */
+function row(chore, key) {
+  const k = chore.table === "bowls" ? { date: key, slot: BOWL_SLOT } : { [keyCol(chore)]: key };
+  const cols = Object.keys(k);
+  return {
+    args: Object.values(k),
+    insert: `INSERT OR IGNORE INTO ${chore.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`,
+    where: cols.map((c) => `${c} = ?`).join(" AND "),
+  };
+}
 
 let ready = false;
 export async function ensureSchema() {
   if (ready) return;
   await db.batch(
     [
+      // Bowls keep their original schema, with the slot column.
       `CREATE TABLE IF NOT EXISTS bowls (
          date  TEXT NOT NULL,
          slot  TEXT NOT NULL CHECK (slot IN ('morning','evening')),
@@ -23,26 +39,13 @@ export async function ensureSchema() {
          skipped INTEGER NOT NULL DEFAULT 0,
          PRIMARY KEY (date, slot)
        )`,
-      `CREATE TABLE IF NOT EXISTS baths (
-         week TEXT PRIMARY KEY,
-         done INTEGER NOT NULL DEFAULT 0,
+      ...CHORES.filter((c) => c.table !== "bowls").map(
+        (c) => `CREATE TABLE IF NOT EXISTS ${c.table} (
+         ${keyCol(c)} TEXT PRIMARY KEY,
+         ${c.items.map((i) => `${i.col} INTEGER NOT NULL DEFAULT 0`).join(",\n         ")},
          skipped INTEGER NOT NULL DEFAULT 0
        )`,
-      `CREATE TABLE IF NOT EXISTS leetcode (
-         date    TEXT PRIMARY KEY,
-         done    INTEGER NOT NULL DEFAULT 0,
-         skipped INTEGER NOT NULL DEFAULT 0
-       )`,
-      `CREATE TABLE IF NOT EXISTS bible (
-         date    TEXT PRIMARY KEY,
-         done    INTEGER NOT NULL DEFAULT 0,
-         skipped INTEGER NOT NULL DEFAULT 0
-       )`,
-      `CREATE TABLE IF NOT EXISTS quant (
-         date    TEXT PRIMARY KEY,
-         done    INTEGER NOT NULL DEFAULT 0,
-         skipped INTEGER NOT NULL DEFAULT 0
-       )`,
+      ),
       `CREATE TABLE IF NOT EXISTS meta (
          key   TEXT PRIMARY KEY,
          value TEXT NOT NULL
@@ -88,192 +91,110 @@ export async function ensureSchema() {
   ready = true;
 }
 
-/** Ensure a row exists for `date`, then flip one item. Returns new state. */
-export async function toggleBowl(date, item) {
+/**
+ * Read (creating if absent) `chore`'s row for `key` (a date, or a week):
+ * { <item col>: bool, ..., skipped: bool }.
+ */
+export async function getState(chore, key) {
   await ensureSchema();
-  // Fall back to "food" so buttons in older Telegram messages keep working.
-  const col = { water: "water", food: "food", skip: "skipped" }[item] ?? "food";
+  const r = row(chore, key);
+  await db.execute({ sql: r.insert, args: r.args });
+  const cols = [...chore.items.map((i) => i.col), "skipped"];
+  const res = await db.execute({
+    sql: `SELECT ${cols.join(", ")} FROM ${chore.table} WHERE ${r.where}`,
+    args: r.args,
+  });
+  return Object.fromEntries(cols.map((c) => [c, res.rows[0][c] === 1]));
+}
+
+/**
+ * Flip one item ("skip", or an item's `col`) of `chore`'s row for `key`, and
+ * return the new state. An unknown item flips the last item, so buttons on
+ * older messages keep working.
+ */
+export async function toggle(chore, key, item) {
+  await ensureSchema();
+  const col =
+    item === "skip"
+      ? "skipped"
+      : (chore.items.find((i) => i.col === item) ?? chore.items.at(-1)).col;
+  const r = row(chore, key);
   await db.batch(
     [
-      {
-        sql: "INSERT OR IGNORE INTO bowls (date, slot) VALUES (?, ?)",
-        args: [date, SLOT],
-      },
-      {
-        sql: `UPDATE bowls SET ${col} = 1 - ${col} WHERE date = ? AND slot = ?`,
-        args: [date, SLOT],
-      },
+      { sql: r.insert, args: r.args },
+      { sql: `UPDATE ${chore.table} SET ${col} = 1 - ${col} WHERE ${r.where}`, args: r.args },
     ],
     "write",
   );
-  const r = await db.execute({
-    sql: "SELECT water, food, skipped FROM bowls WHERE date = ? AND slot = ?",
-    args: [date, SLOT],
-  });
-  return r.rows[0];
+  return getState(chore, key);
 }
 
-/** Read (creating if absent) the state for `date` without toggling. */
-export async function getBowl(date) {
-  await ensureSchema();
-  await db.execute({
-    sql: "INSERT OR IGNORE INTO bowls (date, slot) VALUES (?, ?)",
-    args: [date, SLOT],
-  });
-  const r = await db.execute({
-    sql: "SELECT water, food, skipped FROM bowls WHERE date = ? AND slot = ?",
-    args: [date, SLOT],
-  });
-  return r.rows[0];
-}
-
-/** Read (creating if absent) the state for `date` on a done+skipped table. */
-async function getDaily(table, date) {
-  await ensureSchema();
-  await db.execute({ sql: `INSERT OR IGNORE INTO ${table} (date) VALUES (?)`, args: [date] });
-  const r = await db.execute({
-    sql: `SELECT done, skipped FROM ${table} WHERE date = ?`,
-    args: [date],
-  });
-  return { done: r.rows[0].done === 1, skipped: r.rows[0].skipped === 1 };
-}
-
-/** Ensure a row exists for `date`, then flip one item, on a done+skipped table. */
-async function toggleDaily(table, date, item) {
-  await ensureSchema();
-  const col = item === "skip" ? "skipped" : "done";
-  await db.batch(
-    [
-      { sql: `INSERT OR IGNORE INTO ${table} (date) VALUES (?)`, args: [date] },
-      { sql: `UPDATE ${table} SET ${col} = 1 - ${col} WHERE date = ?`, args: [date] },
-    ],
-    "write",
-  );
-  return getDaily(table, date);
-}
-
-export const getLeetcode = (date) => getDaily("leetcode", date);
-export const toggleLeetcode = (date, item) => toggleDaily("leetcode", date, item);
-export const getBible = (date) => getDaily("bible", date);
-export const toggleBible = (date, item) => toggleDaily("bible", date, item);
-export const getQuant = (date) => getDaily("quant", date);
-export const toggleQuant = (date, item) => toggleDaily("quant", date, item);
-
-export async function getBath(week) {
-  await ensureSchema();
-  await db.execute({ sql: "INSERT OR IGNORE INTO baths (week) VALUES (?)", args: [week] });
-  const r = await db.execute({
-    sql: "SELECT done, skipped FROM baths WHERE week = ?",
-    args: [week],
-  });
-  return { done: r.rows[0].done === 1, skipped: r.rows[0].skipped === 1 };
-}
-
-export async function toggleBath(week, item) {
-  await ensureSchema();
-  const col = item === "skip" ? "skipped" : "done";
-  await db.batch(
-    [
-      { sql: "INSERT OR IGNORE INTO baths (week) VALUES (?)", args: [week] },
-      { sql: `UPDATE baths SET ${col} = 1 - ${col} WHERE week = ?`, args: [week] },
-    ],
-    "write",
-  );
-  const r = await db.execute({
-    sql: "SELECT done, skipped FROM baths WHERE week = ?",
-    args: [week],
-  });
-  return { done: r.rows[0].done === 1, skipped: r.rows[0].skipped === 1 };
-}
-
-/** Tracked-days/done/missed/skipped breakdown for one table's "done" condition. */
-async function columnStats(table, doneExpr, start, todayStr) {
-  const trackedDays = Math.round((Date.parse(todayStr) - Date.parse(start)) / 86400000) + 1;
-  const r = await db.execute({
-    sql: `SELECT
-            SUM(CASE WHEN (${doneExpr}) OR skipped = 1 THEN 1 ELSE 0 END) AS done,
-            SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skipped
-          FROM ${table} WHERE date >= ? AND date <= ?`,
-    args: [start, todayStr],
-  });
-  const doneDays = Number(r.rows[0].done ?? 0);
-  const skippedDays = Number(r.rows[0].skipped ?? 0);
-  return {
-    trackedDays,
-    doneDays,
-    missedDays: trackedDays - doneDays,
-    missedPct: Math.round(((trackedDays - doneDays) / trackedDays) * 100),
-    donePct: Math.round((doneDays / trackedDays) * 100),
-    skippedDays,
-    skippedPct: Math.round((skippedDays / trackedDays) * 100),
-  };
-}
-
-/** Done/missed/skipped breakdown of the Sat..Fri bath weeks from `start` to `todayStr`. */
-async function bathStats(start, todayStr) {
-  const weeks = new Set();
+/**
+ * `chore`'s counts from `start` to `todayStr`, in days or Sat..Fri weeks. A day
+ * or week is done if all its items were ticked, or it was skipped; skipped
+ * ones are also counted on their own.
+ */
+async function choreStats(chore, start, todayStr) {
+  const keys = new Set();
   for (let t = Date.parse(start); t <= Date.parse(todayStr); t += 86400000) {
-    weeks.add(bathWeek(new Date(t)));
+    keys.add(keyFor(chore, new Date(t).toISOString().slice(0, 10)));
   }
+  const allTicked = chore.items.map((i) => `${i.col} = 1`).join(" AND ");
   const r = await db.execute({
     sql: `SELECT
-            SUM(CASE WHEN done = 1 OR skipped = 1 THEN 1 ELSE 0 END) AS done,
+            SUM(CASE WHEN (${allTicked}) OR skipped = 1 THEN 1 ELSE 0 END) AS done,
             SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) AS skipped
-          FROM baths WHERE week IN (${[...weeks].map(() => "?").join(",")})`,
-    args: [...weeks],
+          FROM ${chore.table} WHERE ${keyCol(chore)} IN (${[...keys].map(() => "?").join(",")})`,
+    args: [...keys],
   });
-  const trackedWeeks = weeks.size;
-  const bathsDone = Number(r.rows[0].done ?? 0);
-  const bathsSkipped = Number(r.rows[0].skipped ?? 0);
+  const tracked = keys.size;
+  const done = Number(r.rows[0].done ?? 0);
+  const skipped = Number(r.rows[0].skipped ?? 0);
+  const pct = (n) => Math.round((n / tracked) * 100);
   return {
-    trackedWeeks,
-    bathsDone,
-    bathsMissed: trackedWeeks - bathsDone,
-    bathDonePct: Math.round((bathsDone / trackedWeeks) * 100),
-    bathMissedPct: Math.round(((trackedWeeks - bathsDone) / trackedWeeks) * 100),
-    bathsSkipped,
-    bathSkippedPct: Math.round((bathsSkipped / trackedWeeks) * 100),
+    tracked,
+    done,
+    donePct: pct(done),
+    missed: tracked - done,
+    missedPct: pct(tracked - done),
+    skipped,
+    skippedPct: pct(skipped),
   };
 }
 
 /**
- * Stats over the last `days` days (default 30). Each chore counts from its own
- * first row, so days before a chore existed are not "missed", and a chore with
- * no rows is null. A day (or bath week) counts as done if its items were
- * ticked, or it was skipped; skipped days and weeks are also tallied
- * separately. `start` is the earliest chore start, for the /status header.
- * Returns null when no chore has any rows.
+ * Stats over the last `days` days (default 30) for every chore that is not
+ * off. Each chore counts from its own first row, so days before a chore
+ * existed are not "missed"; a chore with no rows is null. `start` is the
+ * earliest chore start, for the /status header. Returns null when no chore
+ * has any rows.
  */
 export async function getStats(todayStr, days = 30) {
   await ensureSchema();
-
-  const first = async (sql) => (await db.execute(sql)).rows[0]?.v ?? null;
-  const firstBowl = await first("SELECT MIN(date) AS v FROM bowls");
-  const firstBible = await first("SELECT MIN(date) AS v FROM bible");
-  const firstLeetcode = await first("SELECT MIN(date) AS v FROM leetcode");
-  const firstQuant = await first("SELECT MIN(date) AS v FROM quant");
-  const firstBathWeek = await first("SELECT MIN(week) AS v FROM baths");
-  const firstBathDay = firstBathWeek && weekStartOf(firstBathWeek);
-
-  // Quant is off (not in /status), so it does not move the header's start.
-  const starts = [firstBowl, firstBible, firstLeetcode, firstBathDay].filter(Boolean);
-  if (starts.length === 0) return null;
-
   const windowStart = new Date(Date.parse(todayStr) - (days - 1) * 86400000)
     .toISOString()
     .slice(0, 10);
   const clampToWindow = (d) => (d > windowStart ? d : windowStart);
-  const start = clampToWindow(starts.sort()[0]);
-  const daily = (table, doneExpr, firstDay) =>
-    firstDay ? columnStats(table, doneExpr, clampToWindow(firstDay), todayStr) : null;
 
+  const chores = {};
+  const starts = [];
+  for (const chore of ACTIVE) {
+    const first = (await db.execute(`SELECT MIN(${keyCol(chore)}) AS v FROM ${chore.table}`))
+      .rows[0]?.v;
+    if (!first) {
+      chores[chore.id] = null;
+      continue;
+    }
+    const start = clampToWindow(chore.period === "week" ? weekStartOf(first) : first);
+    starts.push(start);
+    chores[chore.id] = await choreStats(chore, start, todayStr);
+  }
+  if (starts.length === 0) return null;
+
+  const start = starts.sort()[0];
   return {
     start,
     trackedDays: Math.round((Date.parse(todayStr) - Date.parse(start)) / 86400000) + 1,
-    bowls: await daily("bowls", "water = 1 AND food = 1", firstBowl),
-    bible: await daily("bible", "done = 1", firstBible),
-    leetcode: await daily("leetcode", "done = 1", firstLeetcode),
-    quant: await daily("quant", "done = 1", firstQuant),
-    bath: firstBathDay ? await bathStats(clampToWindow(firstBathDay), todayStr) : null,
+    chores,
   };
 }

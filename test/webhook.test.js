@@ -187,7 +187,7 @@ test("/bowls YYYY-MM-DD opens that day's checklist and buttons carry the date", 
 
 test("/bath YYYY-MM-DD opens the Sat-Fri week containing that day", async () => {
   await post(msg("/bath 2026-08-26")); // a Wednesday -> week starting Sat 22 Aug
-  assert.equal(calls[0].payload.text, "🛁 Week of Sat 22 Aug - bath time:");
+  assert.equal(calls[0].payload.text, "Week of Sat 22 Aug - Bath the dog: 🛁");
   assert.equal(
     calls[0].payload.reply_markup.inline_keyboard[0][0].callback_data,
     "bath:done:2026-W35",

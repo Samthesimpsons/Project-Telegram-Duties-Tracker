@@ -14,8 +14,8 @@ All reminder times are Singapore time (UTC+8).
 | Chore             | Reminder       | Checklist buttons                          | Command     |
 |-------------------|----------------|--------------------------------------------|-------------|
 | 🥣 Wash the bowls | Daily, 9 AM    | Water bowl, Food bowl, Skip today          | `/bowls`    |
-| 💻 LeetCode       | Daily, 9 AM    | Do a LeetCode question, Skip today         | `/leetcode` |
 | 📖 Read the bible | Daily, 9 AM    | Read the bible, Skip today                 | `/bible`    |
+| 💻 LeetCode       | Daily, 9 AM    | Do a LeetCode question, Skip today         | `/leetcode` |
 | 🛁 Bath the dog   | Saturday, 9 AM | Bath the dog, Skip this week               | `/bath`     |
 | 📈 Quant textbook | Off            | Read Quant textbook (30 min), Skip today   | None        |
 
@@ -29,10 +29,9 @@ Each checklist has a **Skip** button for a day or a week when you cannot do the
 chore. `/status` counts a skipped day or week as done. It also shows the count
 on a separate `Skipped:` line. A skipped message gets ⏭️.
 
-The Quant textbook chore is off. Commit `50a8135` removed its cron job, its
-`/quant` command, and its `/status` section. Its table, its data,
-`api/cron/quant.js`, and its button handler stay. To turn it on again, run
-`git revert 50a8135`.
+The Quant textbook chore is off. It has no reminder, command, `/help` line, or
+`/status` section. Its table, its data, and its buttons stay. To turn it on
+again, remove `off: true` from its entry in `api/lib/chores.js`.
 
 ## Commands
 
@@ -41,10 +40,10 @@ The Quant textbook chore is off. Commit `50a8135` removed its cron job, its
 | `/status`              | Done, missed, and skipped counts for each chore, last 30 days    |
 | `/bowls`               | Send today's bowl checklist                                      |
 | `/bowls YYYY-MM-DD`    | Send the bowl checklist for that day                             |
-| `/leetcode`            | Send today's LeetCode checklist                                  |
-| `/leetcode YYYY-MM-DD` | Send the LeetCode checklist for that day                         |
 | `/bible`               | Send today's bible checklist                                     |
 | `/bible YYYY-MM-DD`    | Send the bible checklist for that day                            |
+| `/leetcode`            | Send today's LeetCode checklist                                  |
+| `/leetcode YYYY-MM-DD` | Send the LeetCode checklist for that day                         |
 | `/bath`                | Send this week's bath checklist                                  |
 | `/bath YYYY-MM-DD`     | Send the bath checklist for the Saturday-to-Friday week of that day |
 | `/help`                | List all commands                                                |
@@ -92,8 +91,8 @@ Days before that day do not count as missed.
    ```
    status - Completion stats for each chore
    bowls - Bowl checklist for today, or a given YYYY-MM-DD
-   leetcode - LeetCode checklist for today, or a given YYYY-MM-DD
    bible - Bible checklist for today, or a given YYYY-MM-DD
+   leetcode - LeetCode checklist for today, or a given YYYY-MM-DD
    bath - Bath checklist for this week, or the week of a given YYYY-MM-DD
    help - List all commands
    id - Show chat id
@@ -137,10 +136,10 @@ Expect `{"ok":true, ... "Webhook was set"}`.
 3. Redeploy again.
 
 ### 6. Verify
-- `/bowls` > the checklist appears. Each tap toggles ✅. The message gets 🎉 when all items are done, or ⏭️ when you skip the day. `/leetcode`, `/bible`, and `/bath` work the same way.
+- `/bowls` > the checklist appears. Each tap toggles ✅. The message gets 🎉 when all items are done, or ⏭️ when you skip the day. `/bible`, `/leetcode`, and `/bath` work the same way.
 - `/bowls 2026-08-18` > that day's checklist, headed with its date.
 - `/status` > stats; `/help` > command list.
-- Vercel > **Settings > Cron Jobs** lists `/api/cron/bowls`, `/api/cron/leetcode`, `/api/cron/bible`, and `/api/cron/bath`; use *Run* there to fire one manually.
+- Vercel > **Settings > Cron Jobs** lists `/api/cron/reminders`; use *Run* there to fire one manually.
 - Problems? Check **Logs** for `/api/webhook`: a 401 means the webhook secret doesn't match; no logs at all means the webhook URL is wrong.
 
 ## Lost or leaked secrets? Rotate them
@@ -154,21 +153,16 @@ Expect `{"ok":true, ... "Webhook was set"}`.
 **Turso token**: Vercel > Storage > the DB > regenerate / reconnect; it rewrites `TURSO_AUTH_TOKEN` for you. Redeploy.
 
 ## Reminder times (`vercel.json`, UTC only)
-Set for Singapore (UTC+8): `0 1 * * *` = 9 AM daily (bowls, leetcode, bible), `0 1 * * 6` = Sat 9 AM (bath). Free-plan crons fire within the hour.
+Set for Singapore (UTC+8): `0 1 * * *` = 9 AM daily. The one cron job, `/api/cron/reminders`, sends every daily chore each day, and each weekly chore on the Saturday that starts its week. Free-plan crons fire within the hour.
 
-## Add a daily chore
+## Add a chore
 
-A new daily chore uses the same pattern as the bible chore. Commit `ce32ae3`
-adds the Quant chore with this pattern. To add a chore, change these files:
+Each chore is one entry in the `CHORES` list in `api/lib/chores.js`. The
+comment above the list describes each field.
 
-1. `api/lib/db.js`: in `ensureSchema`, add a table with `date`, `done`, and `skipped` columns. Export a getter and a toggle that call `getDaily` and `toggleDaily`.
-2. `api/lib/db.js`: in `getStats`, add a first-date query and a `columnStats` call. Return the result.
-3. `api/lib/keyboard.js`: add a keyboard with a done button and a skip button.
-4. `api/cron/<chore>.js`: copy `api/cron/bible.js`. Change the getter, the keyboard, and the message text.
-5. `vercel.json`: add the cron path and its UTC schedule.
-6. `api/webhook.js`: add a branch in `handleCallback`, a `/<chore>` command, two lines in `HELP`, and a section in `handleStatus`.
-7. `test/webhook.test.js`: add the new commands to the `/help lists every command` test.
-8. BotFather: send `/setcommands` again with the new command.
+1. Add an entry to `CHORES`. Copy the bible entry for a daily chore, or the bath entry for a weekly chore.
+2. Deploy. The bot creates the chore's table on first use.
+3. BotFather: send `/setcommands` again with the new command.
 
 ## Development
 
